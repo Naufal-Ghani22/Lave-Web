@@ -5,93 +5,72 @@
 <h1 align="center">Lave Streat</h1>
 
 <p align="center">
-  Website resmi <strong>L.A.V.E Treatment</strong>: cuci sepatu, repaint, antar-jemput, dan produk perawatan sepatu di area Sidoarjo–Surabaya.
+  Website pemesanan cuci sepatu <strong>L.A.V.E Treatment</strong> area Sidoarjo–Surabaya. Pelanggan pesan dalam satu menit dan langsung tahu kapan sepatunya siap.
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/React-18-2F6FED?logo=react&logoColor=white" alt="React" />
   <img src="https://img.shields.io/badge/Vite-6-2F6FED?logo=vite&logoColor=white" alt="Vite" />
   <img src="https://img.shields.io/badge/Tailwind_CSS-3-0A3D66?logo=tailwindcss&logoColor=white" alt="Tailwind CSS" />
-  <img src="https://img.shields.io/badge/Firebase-Firestore_%7C_Auth_%7C_Functions-FDB813?logo=firebase&logoColor=black" alt="Firebase" />
+  <img src="https://img.shields.io/badge/Supabase-Postgres_%7C_Auth-1E9E6B?logo=supabase&logoColor=white" alt="Supabase" />
 </p>
 
 ---
 
-## Tentang
+## Cara kerja
 
-Proyek ini punya dua sisi:
+**Pelanggan** (tanpa akun)
+1. Buka `/pesan`, pilih treatment dan jumlah pasang (add-on opsional).
+2. Pilih **Dijemput & diantar balik** (pilih area, jadwal jemput, alamat) atau **Saya antar & ambil sendiri** (pilih hari datang).
+3. Isi nama dan WhatsApp, lalu tekan Pesan.
+4. Pelanggan mendapat link `/cek/LS-XXXX-XXXX` yang menampilkan **tanggal dan jam sepatu siap**.
 
-1. **Landing page publik**: profil usaha, katalog layanan & produk sabun, galeri before–after, testimoni, lokasi outlet, promosi, dan form pemesanan (tanpa login, dilindungi reCAPTCHA).
-2. **Admin panel**: admin bisa mengelola konten landing page tanpa redeploy, pesanan masuk (terima, tolak, ubah status, rute peta), layanan, galeri, testimoni, dan pengaturan outlet.
+**Admin** (`/admin`)
+- **Hari Ini**: jemput, datang, harus siap, terlambat, dan antar hari ini, masing-masing dengan tombol satu ketukan.
+- **Pesanan**: daftar dan detail pesanan, ubah waktu siap, pindah jadwal, kirim link cek ke WA pelanggan.
+- **Jadwal**: buka atau tutup slot kurir per tanggal, atur kuota, dan pola mingguan.
+- **Layanan**: harga, durasi, add-on, ongkir per area.
+- **Pengaturan**: jam buka, hari libur, kontak, teks halaman depan, ganti password.
 
-## Fitur Utama
-
-- 🧼 Katalog layanan cuci/repaint dan produk perawatan sepatu
-- 🛒 Pemesanan guest dengan metode dijemput, antar sendiri, dikirim, atau ambil di outlet
-- 🗺️ Pilih titik lokasi dan rute outlet → pelanggan dengan Leaflet + OpenStreetMap
-- 🔒 Harga order dihitung ulang di server, plus verifikasi captcha di Cloud Function
-- 🖼️ Upload gambar ke Cloudinary dari admin panel
-- 📋 Riwayat status pesanan tercatat lengkap dengan timestamp
+Status pesanan: `Dijadwalkan → Dikerjakan → Siap → Selesai` (atau `Dibatalkan`). Detail lengkap ada di [`prd-lavestreat-v2.md`](prd-lavestreat-v2.md).
 
 ## Tech Stack
 
 | Bagian | Teknologi |
 | --- | --- |
-| Frontend | React 18, Vite, Tailwind CSS, React Router, Motion |
-| Backend & data | Firebase Firestore, Auth, Cloud Functions, Hosting |
-| Media | Cloudinary (unsigned upload preset) |
-| Peta | Leaflet, OpenStreetMap, OSRM |
-| Keamanan | Google reCAPTCHA, Firestore Security Rules |
+| Frontend | React 18, Vite, Tailwind CSS, React Router |
+| Data & logika server | Supabase (Postgres + RLS + fungsi RPC) |
+| Login admin | Supabase Auth (email + password) |
+| Hosting | Statis (Cloudflare Workers Assets via `wrangler.json`, atau host statis lain) |
+
+Harga, kuota slot, perkiraan siap, dan perubahan status dihitung di database (`supabase/migrations/`), bukan di browser.
 
 ## Memulai
 
 ```bash
-# 1. Install dependency
 npm install
-
-# 2. Salin env lalu isi kredensial Firebase & Cloudinary
-cp .env.example .env
-
-# 3. Jalankan dev server
-npm run dev
+cp .env.example .env   # isi VITE_SUPABASE_URL dan VITE_SUPABASE_PUBLISHABLE_KEY
+                       # saat build produksi isi juga VITE_SITE_URL (untuk pratinjau link di WhatsApp)
+npm run dev            # http://localhost:3000
 ```
 
-Variabel environment yang dipakai:
+Database baru: jalankan file di `supabase/migrations/` secara berurutan (lewat SQL editor Supabase atau `supabase db push`), lalu tambahkan email admin ke tabel `admins` dan buat user dengan email yang sama di Authentication.
 
-```
-VITE_FIREBASE_API_KEY
-VITE_FIREBASE_AUTH_DOMAIN
-VITE_FIREBASE_PROJECT_ID
-VITE_FIREBASE_STORAGE_BUCKET
-VITE_FIREBASE_MESSAGING_SENDER_ID
-VITE_FIREBASE_APP_ID
-VITE_CLOUDINARY_CLOUD_NAME
-VITE_CLOUDINARY_UPLOAD_PRESET
-VITE_USE_CLOUD_FUNCTIONS
-```
+Build produksi: `npm run build` (hasil di `dist/`).
 
-Script lain: `npm run build` (build produksi) dan `npm run preview` (pratinjau hasil build).
-
-## Struktur Proyek
+## Struktur
 
 ```
 src/
-├── components/      # komponen shared (UI, peta, ImageUploader)
-├── features/        # logika per fitur
-├── lib/             # firebase, cloudinary, api per koleksi
+├── components/   # komponen shared (common/, layout/, admin/)
+├── context/      # data publik, login admin, toast
+├── lib/          # api.js (semua akses Supabase), format, estimasi siap, status
 └── pages/
-    ├── public/      # halaman landing page
-    └── admin/       # halaman admin panel
-firebase-functions/  # Cloud Functions (captcha, order, email)
-firestore.rules      # aturan keamanan Firestore
+    ├── public/   # beranda, pesan, cek pesanan
+    └── admin/    # hari ini, pesanan, jadwal, layanan, pengaturan
+supabase/migrations/  # skema, fungsi, aturan akses, data awal
+public/hasil/         # foto hasil kerja (dari folder LAVE SNEAKERS)
 ```
-
-## Dokumentasi
-
-- [`prd-lavestreat.md`](prd-lavestreat.md): requirement & data model
-- [`design-brief-lavestreat.md`](design-brief-lavestreat.md): layout & komponen
-- [`style-reference-lavestreat.md`](style-reference-lavestreat.md): design tokens
-- [`security-architecture-lavestreat.md`](security-architecture-lavestreat.md): arsitektur keamanan
 
 ## Contributors
 

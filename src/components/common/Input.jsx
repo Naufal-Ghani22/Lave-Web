@@ -1,16 +1,10 @@
 import React from 'react';
 import { cn } from '../../lib/utils';
 
-export function Input({
-  label,
-  id,
-  type = 'text',
-  error,
-  helperText,
-  className = '',
-  required = false,
-  ...props
-}) {
+export const Input = React.forwardRef(function Input(
+  { label, id, type = 'text', error, helperText, className = '', required = false, ...props },
+  ref
+) {
   const inputId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
 
   return (
@@ -22,13 +16,14 @@ export function Input({
         </label>
       )}
       <input
+        ref={ref}
         id={inputId}
         type={type}
         required={required}
         aria-invalid={Boolean(error)}
         aria-describedby={error ? `${inputId}-error` : helperText ? `${inputId}-helper` : undefined}
         className={cn(
-          'w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-ink-deep placeholder:text-slate-wet/60 transition-colors focus:outline-hidden focus:ring-2',
+          'w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-ink-deep placeholder:text-slate-wet/60 transition-colors focus:outline-none focus:ring-2',
           error
             ? 'border-danger focus:ring-danger/30'
             : 'border-brand-200 focus:border-brand-600 focus:ring-brand-600/20'
@@ -47,4 +42,4 @@ export function Input({
       )}
     </div>
   );
-}
+});

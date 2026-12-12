@@ -1,118 +1,25 @@
-import React, { useState, useEffect, Suspense, lazy } from "react";
-import {
-  BrowserRouter,
-  Routes,
-  Route,
-  Outlet,
-  useLocation,
-  Link,
-} from "react-router-dom";
-import { AuthProvider } from "./context/AuthContext";
-import { ToastProvider } from "./context/ToastContext";
-import { PublicNavbar } from "./components/layout/PublicNavbar";
-import { PublicFooter } from "./components/layout/PublicFooter";
-import { PublicBottomNav } from "./components/layout/PublicBottomNav";
-import { settingsApi, checkAndAutoSeed } from "./lib/api";
-import { Button } from "./components/common/Button";
+import React, { Suspense, lazy, useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Outlet, Link, useLocation } from 'react-router-dom';
+import { ToastProvider } from './context/ToastContext';
+import { PublicDataProvider } from './context/PublicDataContext';
+import { AdminAuthProvider } from './context/AdminAuthContext';
+import { PublicLayout } from './components/layout/PublicLayout';
+import { PageLoader } from './components/common/Controls';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { HomePage } from './pages/public/HomePage';
+import { isConfigured } from './lib/supabase';
+import { useJudul } from './lib/head';
 
-const HomePage = lazy(() =>
-  import("./pages/public/HomePage").then((m) => ({ default: m.HomePage }))
-);
-const AboutPage = lazy(() =>
-  import("./pages/public/AboutPage").then((m) => ({ default: m.AboutPage }))
-);
-const ServicesPage = lazy(() =>
-  import("./pages/public/ServicesPage").then((m) => ({ default: m.ServicesPage }))
-);
-const GalleryPage = lazy(() =>
-  import("./pages/public/GalleryPage").then((m) => ({ default: m.GalleryPage }))
-);
-const GalleryDetailPage = lazy(() =>
-  import("./pages/public/GalleryDetailPage").then((m) => ({
-    default: m.GalleryDetailPage,
-  }))
-);
-const ContactPage = lazy(() =>
-  import("./pages/public/ContactPage").then((m) => ({ default: m.ContactPage }))
-);
-const OrderPage = lazy(() =>
-  import("./pages/public/OrderPage").then((m) => ({ default: m.OrderPage }))
-);
-
-const LoginPage = lazy(() =>
-  import("./pages/admin/LoginPage").then((m) => ({ default: m.LoginPage }))
-);
-const AdminLayout = lazy(() =>
-  import("./pages/admin/AdminLayout").then((m) => ({ default: m.AdminLayout }))
-);
-const DashboardPage = lazy(() =>
-  import("./pages/admin/DashboardPage").then((m) => ({
-    default: m.DashboardPage,
-  }))
-);
-const OrdersManagePage = lazy(() =>
-  import("./pages/admin/OrdersManagePage").then((m) => ({
-    default: m.OrdersManagePage,
-  }))
-);
-const OrderDetailPage = lazy(() =>
-  import("./pages/admin/OrderDetailPage").then((m) => ({
-    default: m.OrderDetailPage,
-  }))
-);
-const ServicesManagePage = lazy(() =>
-  import("./pages/admin/ServicesManagePage").then((m) => ({
-    default: m.ServicesManagePage,
-  }))
-);
-const ServiceFormPage = lazy(() =>
-  import("./pages/admin/ServiceFormPage").then((m) => ({
-    default: m.ServiceFormPage,
-  }))
-);
-const GalleryManagePage = lazy(() =>
-  import("./pages/admin/GalleryManagePage").then((m) => ({
-    default: m.GalleryManagePage,
-  }))
-);
-const AdminGalleryDetailPage = lazy(() =>
-  import("./pages/admin/GalleryDetailPage").then((m) => ({
-    default: m.GalleryDetailPage,
-  }))
-);
-const GalleryFormPage = lazy(() =>
-  import("./pages/admin/GalleryFormPage").then((m) => ({
-    default: m.GalleryFormPage,
-  }))
-);
-const TestimonialsManagePage = lazy(() =>
-  import("./pages/admin/TestimonialsManagePage").then((m) => ({
-    default: m.TestimonialsManagePage,
-  }))
-);
-const TestimonialFormPage = lazy(() =>
-  import("./pages/admin/TestimonialFormPage").then((m) => ({
-    default: m.TestimonialFormPage,
-  }))
-);
-const ContentManagePage = lazy(() =>
-  import("./pages/admin/ContentManagePage").then((m) => ({
-    default: m.ContentManagePage,
-  }))
-);
-const SettingsPage = lazy(() =>
-  import("./pages/admin/SettingsPage").then((m) => ({
-    default: m.SettingsPage,
-  }))
-);
-
-function PageLoader() {
-  return (
-    <div className="min-h-[50vh] flex items-center justify-center">
-      <div className="w-8 h-8 border-4 border-brand-200 border-t-brand-600 rounded-full animate-spin" />
-    </div>
-  );
-}
+const OrderPage = lazy(() => import('./pages/public/OrderPage').then((m) => ({ default: m.OrderPage })));
+const TrackPage = lazy(() => import('./pages/public/TrackPage').then((m) => ({ default: m.TrackPage })));
+const LoginPage = lazy(() => import('./pages/admin/LoginPage').then((m) => ({ default: m.LoginPage })));
+const AdminLayout = lazy(() => import('./pages/admin/AdminLayout').then((m) => ({ default: m.AdminLayout })));
+const TodayPage = lazy(() => import('./pages/admin/TodayPage').then((m) => ({ default: m.TodayPage })));
+const OrdersPage = lazy(() => import('./pages/admin/OrdersPage').then((m) => ({ default: m.OrdersPage })));
+const OrderDetailPage = lazy(() => import('./pages/admin/OrderDetailPage').then((m) => ({ default: m.OrderDetailPage })));
+const SchedulePage = lazy(() => import('./pages/admin/SchedulePage').then((m) => ({ default: m.SchedulePage })));
+const ServicesPage = lazy(() => import('./pages/admin/ServicesPage').then((m) => ({ default: m.ServicesPage })));
+const SettingsPage = lazy(() => import('./pages/admin/SettingsPage').then((m) => ({ default: m.SettingsPage })));
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -122,111 +29,83 @@ function ScrollToTop() {
   return null;
 }
 
-function PublicWrapper() {
-  const [settings, setSettings] = useState(null);
+// Error di satu halaman tidak membuat seluruh situs putih; pindah halaman = coba lagi
+function PenangkapError({ children }) {
+  const { pathname } = useLocation();
+  return <ErrorBoundary resetKey={pathname}>{children}</ErrorBoundary>;
+}
 
-  useEffect(() => {
-    async function loadSettings() {
-      try {
-        const s = await settingsApi.getSettings();
-        setSettings(s);
-      } catch {}
-    }
-    loadSettings();
-  }, []);
-
+function PublicShell() {
   return (
-    <div className="flex flex-col min-h-screen">
-      <PublicNavbar />
-      <div className="grow">
-        <Suspense fallback={<PageLoader />}>
-          <Outlet />
-        </Suspense>
-      </div>
-      <PublicFooter settings={settings} />
-      <PublicBottomNav />
-    </div>
+    <PublicDataProvider>
+      <PublicLayout />
+    </PublicDataProvider>
   );
 }
 
-function NotFoundPage() {
+function AdminShell() {
+  useJudul('Admin', { noindex: true });
   return (
-    <div className="min-h-[70vh] flex flex-col items-center justify-center p-6 text-center">
-      <h2 className="font-display font-extrabold text-5xl text-brand-900 mb-2">
-        404
-      </h2>
-      <p className="text-slate-wet text-base mb-6">
-        Halaman yang Anda tuju tidak ditemukan.
-      </p>
-      <Link to="/">
-        <Button variant="primary" size="md">
-          Kembali ke Beranda
-        </Button>
+    <AdminAuthProvider>
+      <Outlet />
+    </AdminAuthProvider>
+  );
+}
+
+function NotFound() {
+  useJudul('Halaman tidak ditemukan', { noindex: true });
+  return (
+    <div className="max-w-md mx-auto px-4 py-20 text-center">
+      <h1 className="font-display font-extrabold text-2xl text-brand-900">Halaman tidak ditemukan</h1>
+      <Link to="/" className="mt-4 inline-block text-brand-600 font-semibold hover:underline">
+        Kembali ke beranda
       </Link>
     </div>
   );
 }
 
-export default function App() {
-  useEffect(() => {
-    checkAndAutoSeed();
-  }, []);
-
+function BelumTerhubung() {
   return (
-    <AuthProvider>
+    <div className="max-w-md mx-auto px-4 py-20 text-center">
+      <h1 className="font-display font-extrabold text-xl text-brand-900">Database belum terhubung</h1>
+      <p className="mt-2 text-sm text-slate-wet">
+        Isi <code>VITE_SUPABASE_URL</code> dan <code>VITE_SUPABASE_PUBLISHABLE_KEY</code> di file <code>.env</code>, lalu jalankan ulang.
+      </p>
+    </div>
+  );
+}
+
+export default function App() {
+  if (!isConfigured) return <BelumTerhubung />;
+  return (
+    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
       <ToastProvider>
-        <BrowserRouter>
-          <ScrollToTop />
+        <ScrollToTop />
+        <PenangkapError>
           <Suspense fallback={<PageLoader />}>
             <Routes>
-              <Route element={<PublicWrapper />}>
+              <Route element={<PublicShell />}>
                 <Route path="/" element={<HomePage />} />
-                <Route path="/tentang-kami" element={<AboutPage />} />
-                <Route path="/layanan" element={<ServicesPage />} />
-                <Route path="/galeri" element={<GalleryPage />} />
-                <Route path="/galeri/:id" element={<GalleryDetailPage />} />
-                <Route path="/kontak" element={<ContactPage />} />
                 <Route path="/pesan" element={<OrderPage />} />
-                <Route path="*" element={<NotFoundPage />} />
+                <Route path="/cek" element={<TrackPage />} />
+                <Route path="/cek/:kode" element={<TrackPage />} />
+                <Route path="*" element={<NotFound />} />
               </Route>
-
-              <Route path="/admin/login" element={<LoginPage />} />
-
-              <Route path="/admin" element={<AdminLayout />}>
-                <Route index element={<DashboardPage />} />
-                <Route path="orders" element={<OrdersManagePage />} />
-                <Route path="orders/:id" element={<OrderDetailPage />} />
-                <Route path="pesanan" element={<OrdersManagePage />} />
-                <Route path="pesanan/:id" element={<OrderDetailPage />} />
-                <Route path="services" element={<ServicesManagePage />} />
-                <Route path="services/new" element={<ServiceFormPage />} />
-                <Route path="services/:id/edit" element={<ServiceFormPage />} />
-                <Route path="layanan" element={<ServicesManagePage />} />
-                <Route path="gallery" element={<GalleryManagePage />} />
-                <Route path="gallery/new" element={<GalleryFormPage />} />
-                <Route path="gallery/:id" element={<AdminGalleryDetailPage />} />
-                <Route path="gallery/:id/edit" element={<GalleryFormPage />} />
-                <Route path="galeri" element={<GalleryManagePage />} />
-                <Route path="galeri/:id" element={<AdminGalleryDetailPage />} />
-                <Route path="testimonials" element={<TestimonialsManagePage />} />
-                <Route
-                  path="testimonials/new"
-                  element={<TestimonialFormPage />}
-                />
-                <Route
-                  path="testimonials/:id/edit"
-                  element={<TestimonialFormPage />}
-                />
-                <Route path="testimoni" element={<TestimonialsManagePage />} />
-                <Route path="content" element={<ContentManagePage />} />
-                <Route path="konten" element={<ContentManagePage />} />
-                <Route path="settings" element={<SettingsPage />} />
-                <Route path="pengaturan" element={<SettingsPage />} />
+              <Route path="/admin" element={<AdminShell />}>
+                <Route path="masuk" element={<LoginPage />} />
+                <Route element={<AdminLayout />}>
+                  <Route index element={<TodayPage />} />
+                  <Route path="pesanan" element={<OrdersPage />} />
+                  <Route path="pesanan/:id" element={<OrderDetailPage />} />
+                  <Route path="jadwal" element={<SchedulePage />} />
+                  <Route path="layanan" element={<ServicesPage />} />
+                  <Route path="pengaturan" element={<SettingsPage />} />
+                </Route>
               </Route>
             </Routes>
           </Suspense>
-        </BrowserRouter>
+        </PenangkapError>
       </ToastProvider>
-    </AuthProvider>
+    </BrowserRouter>
   );
 }

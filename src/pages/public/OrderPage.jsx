@@ -1,1037 +1,653 @@
-import React, { useState, useEffect } from 'react';
-import { useSearchParams, Link } from 'react-router-dom';
-import { 
-  Check, 
-  Plus, 
-  Minus, 
-  Truck, 
-  Storefront, 
-  Package, 
-  ShieldCheck,
-  ShoppingBag,
-  ArrowRight,
-  ArrowLeft,
-  Printer
-} from '@phosphor-icons/react';
-import { MessageCircle, CheckCircle2, Trash2, ChevronDown } from 'lucide-react';
-import { Button } from '../../components/common/Button';
-import { Input } from '../../components/common/Input';
-import { Select } from '../../components/common/Select';
-import { LocationPicker } from '../../components/map/LocationPicker';
-import { SliderCaptchaModal } from '../../components/common/SliderCaptchaModal';
-import { PageHeader } from '../../components/common/PageHeader';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Truck, Store, LocateFixed, Check, ChevronDown, ChevronLeft, Clock, ArrowRight } from 'lucide-react';
+import { usePublicData } from '../../context/PublicDataContext';
 import { useToast } from '../../context/ToastContext';
-import { servicesApi, ordersApi, settingsApi } from '../../lib/api';
-import { ORDER_METHODS, DEFAULT_OUTLET_LOCATION } from '../../lib/constants';
-import { printOrderReceipt, downloadOrderReceiptPdf } from '../../lib/orderReceiptPdf';
+import { Stepper, Pilihan, Spinner, PageLoader, ErrorBox, Textarea, ProgressSteps } from '../../components/common/Controls';
+import { CalendarMonth } from '../../components/common/CalendarMonth';
+import { Input } from '../../components/common/Input';
+import { createOrder, getPublicSlots } from '../../lib/api';
+import { hitungSiap, isHariBuka, naive, nowNaive, totalHari } from '../../lib/estimate';
+import {
+  rupiah, hariRelatif, rentangJam, todayWIB, nowWIBMinutes, timeToMinutes, waktuSiap, jam
+} from '../../lib/format';
+import { cn } from '../../lib/utils';
+import { useJudul } from '../../lib/head';
 
-function getLocalDateString(offsetDays = 0) {
-  const d = new Date();
-  if (offsetDays) {
-    d.setDate(d.getDate() + offsetDays);
+const KUNCI_KONTAK = 'lave_kontak';
+
+// Tiga langkah = tiga pertanyaan. Langkah aktif disimpan di URL (?langkah=2)
+// supaya tombol "kembali" di HP mundur satu langkah, bukan keluar dari form.
+const LANGKAH = [
+  { nama: 'Sepatu', judul: 'Mau cuci apa?', sub: 'Bayar nanti saat sepatu diserahkan.' },
+  { nama: 'Jadwal', judul: 'Sepatunya gimana?', sub: null },
+  { nama: 'Kontak', judul: 'Nama & WhatsApp', sub: 'Untuk konfirmasi pesanan. Tidak perlu daftar akun.' }
+];
+const NAMA_LANGKAH = LANGKAH.map((l) => l.nama);
+
+function bacaKontak() {
+  try {
+    return JSON.parse(localStorage.getItem(KUNCI_KONTAK)) || {};
+  } catch {
+    return {};
   }
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+}
+
+function waValid(v) {
+  let n = String(v || '').replace(/\D/g, '');
+  if (n.startsWith('0')) n = '62' + n.slice(1);
+  else if (n.startsWith('8')) n = '62' + n;
+  return /^628\d{7,12}$/.test(n);
+}
+
+// Lompat ke atas tanpa animasi (html memakai scroll-behavior: smooth)
+function keAtas() {
+  const html = document.documentElement;
+  const semula = html.style.scrollBehavior;
+  html.style.scrollBehavior = 'auto';
+  window.scrollTo(0, 0);
+  html.style.scrollBehavior = semula;
 }
 
 export function OrderPage() {
+  const { loading, error, data, reload } = usePublicData();
+  useJudul('Pesan cuci sepatu');
+  if (loading) return <PageLoader />;
+  if (error) {
+    return (
+      <div className="max-w-md mx-auto px-4 py-16">
+        <ErrorBox message={error} onRetry={reload} />
+      </div>
+    );
+  }
+  return <OrderForm data={data} />;
+}
+
+function OrderForm({ data }) {
+  const { settings: s, services, areas } = data;
+  const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
-  const preselectedServiceId = searchParams.get('service');
   const { showToast } = useToast();
+  const tersimpan = useMemo(bacaKontak, []);
+  const judulRef = useRef(null);
+  const waRef = useRef(null);
 
-  const [currentStep, setCurrentStep] = useState(1);
-  const [services, setServices] = useState([]);
-  const [settings, setSettings] = useState(null);
-  const [loadingServices, setLoadingServices] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
-  const [createdOrder, setCreatedOrder] = useState(null);
-  const [waRedirectUrl, setWaRedirectUrl] = useState('');
-  const [activeCategory, setActiveCategory] = useState('all');
-  const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
-  const [isCaptchaOpen, setIsCaptchaOpen] = useState(false);
+  const utama = services.filter((x) => x.jenis === 'utama');
+  const addons = services.filter((x) => x.jenis === 'addon');
 
-  const [selectedItems, setSelectedItems] = useState({});
-  const [method, setMethod] = useState('');
-  const [customer, setCustomer] = useState({
-    nama: '',
-    telepon: '',
-    email: '',
-    catatan: ''
-  });
-  const [schedule, setSchedule] = useState({
-    tanggal: getLocalDateString(1),
-    slot: 'pagi'
-  });
-  const [pickupLocation, setPickupLocation] = useState({
-    teks: '',
-    lat: DEFAULT_OUTLET_LOCATION.lat,
-    lng: DEFAULT_OUTLET_LOCATION.lng
-  });
+  const [qty, setQty] = useState({});
+  const [bukaAddon, setBukaAddon] = useState(false);
+  const [metode, setMetode] = useState(null);
+  const [areaId, setAreaId] = useState(areas.length === 1 ? areas[0].id : null);
+  const [slotId, setSlotId] = useState(null);
+  const [tanggalJemput, setTanggalJemput] = useState(null);
+  const [alamat, setAlamat] = useState('');
+  const [lokasi, setLokasi] = useState({ status: 'idle', lat: null, lng: null });
+  const [tanggalDatang, setTanggalDatang] = useState(null);
+  const [nama, setNama] = useState(tersimpan.nama || '');
+  const [wa, setWa] = useState(tersimpan.wa || '');
+  const [bukaCatatan, setBukaCatatan] = useState(false);
+  const [catatan, setCatatan] = useState('');
+  const [website, setWebsite] = useState('');
+  const [slots, setSlots] = useState({ loading: false, error: null, list: [] });
+  const [mengirim, setMengirim] = useState(false);
+  const [errorKirim, setErrorKirim] = useState(null);
 
-  useEffect(() => {
-    async function loadData() {
-      setLoadingServices(true);
-      try {
-        const [list, sets] = await Promise.all([
-          servicesApi.getServices(true),
-          settingsApi.getSettings().catch(() => null)
-        ]);
-        setServices(list);
-        if (sets) {
-          setSettings(sets);
-        }
-
-        if (preselectedServiceId) {
-          const decoded = decodeURIComponent(preselectedServiceId).trim().toLowerCase();
-          const matched = list.find(s =>
-            s.id === preselectedServiceId ||
-            s.nama.toLowerCase() === decoded ||
-            s.nama.toLowerCase().includes(decoded) ||
-            decoded.includes(s.nama.toLowerCase())
-          );
-          if (matched) {
-            setSelectedItems({ [matched.id]: 1 });
-          } else if (preselectedServiceId === 'srv-unyellowing') {
-            setCustomer(c => ({
-              ...c,
-              catatan: c.catatan ? c.catatan : 'Permintaan Add-on: Unyellowing Treat (+Rp25.000)'
-            }));
-          } else if (preselectedServiceId === 'srv-fast-track') {
-            setCustomer(c => ({
-              ...c,
-              catatan: c.catatan ? c.catatan : 'Permintaan Add-on: Fast Track (+Rp15.000)'
-            }));
-          }
-        }
-
-        const brandParam = searchParams.get('brand');
-        if (brandParam) {
-          const decodedBrand = decodeURIComponent(brandParam).trim();
-          setCustomer(c => ({
-            ...c,
-            catatan: c.catatan ? `${c.catatan} (Sepatu: ${decodedBrand})` : `Sepatu: ${decodedBrand}`
-          }));
-        }
-      } catch {
-        showToast('Gagal memuat katalog layanan.', 'danger');
-      } finally {
-        setLoadingServices(false);
-      }
-    }
-
-    loadData();
-  }, [preselectedServiceId, searchParams, showToast]);
-
-  const hasShoeTreatment = Object.keys(selectedItems).some(id => {
-    const s = services.find(item => item.id === id);
-    return s && (s.kategori === 'cuci' || s.kategori === 'repaint');
-  });
-
-  const validMethods = hasShoeTreatment
-    ? [ORDER_METHODS.DIJEMPUT, ORDER_METHODS.ANTAR_SENDIRI]
-    : [ORDER_METHODS.DIKIRIM, ORDER_METHODS.AMBIL_SENDIRI];
-
-  const defaultMethod = hasShoeTreatment ? ORDER_METHODS.DIJEMPUT : ORDER_METHODS.DIKIRIM;
-  const currentMethod = (method && validMethods.includes(method)) ? method : defaultMethod;
-
-  const handleQtyChange = (serviceId, delta) => {
-    setSelectedItems(prev => {
-      const current = prev[serviceId] || 0;
-      const next = current + delta;
-      if (next <= 0) {
-        const copy = { ...prev };
-        delete copy[serviceId];
-        return copy;
-      }
-      return { ...prev, [serviceId]: next };
-    });
-  };
-
-  const calculateSubtotal = () => {
-    return Object.entries(selectedItems).reduce((sum, [id, qty]) => {
-      const s = services.find(item => item.id === id);
-      return sum + (s ? s.harga * qty : 0);
-    }, 0);
-  };
-
-  const totalItemCount = Object.values(selectedItems).reduce((a, b) => a + b, 0);
-
-  const formatPrice = (val) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      maximumFractionDigits: 0
-    }).format(val);
-  };
-
-  const filteredServices = services.filter(service => {
-    if (activeCategory === 'all') return true;
-    return service.kategori === activeCategory;
-  });
-
-  const handleNextFromStep1 = () => {
-    if (totalItemCount === 0) {
-      showToast('Pilih minimal satu layanan atau produk sebelum melanjutkan.', 'danger');
-      return;
-    }
-    setCurrentStep(2);
-    window.scrollTo({ top: 180, behavior: 'smooth' });
-  };
-
-  const handleNextFromStep2 = () => {
-    setCurrentStep(3);
-    window.scrollTo({ top: 180, behavior: 'smooth' });
-  };
-
-  const handleNextFromStep3 = () => {
-    if (!customer.nama.trim()) {
-      showToast('Nama lengkap pemesan wajib diisi.', 'danger');
-      return;
-    }
-
-    if (!customer.telepon.trim()) {
-      showToast('Nomor WhatsApp wajib diisi untuk koordinasi jadwal.', 'danger');
-      return;
-    }
-
-    const needsAddress = currentMethod === ORDER_METHODS.DIJEMPUT || currentMethod === ORDER_METHODS.DIKIRIM;
-    if (needsAddress && !pickupLocation.teks.trim()) {
-      showToast('Alamat lokasi penjemputan atau pengantaran wajib diisi.', 'danger');
-      return;
-    }
-
-    setCurrentStep(4);
-    window.scrollTo({ top: 180, behavior: 'smooth' });
-  };
-
-  const handleInitiateOrder = () => {
-    if (totalItemCount === 0) {
-      showToast('Pilih minimal satu layanan atau produk sebelum memesan.', 'danger');
-      setCurrentStep(1);
-      return;
-    }
-
-    if (!customer.nama.trim() || !customer.telepon.trim()) {
-      showToast('Lengkapi data kontak pemesan sebelum mengirim pesanan.', 'danger');
-      setCurrentStep(3);
-      return;
-    }
-
-    const needsAddress = currentMethod === ORDER_METHODS.DIJEMPUT || currentMethod === ORDER_METHODS.DIKIRIM;
-    if (needsAddress && !pickupLocation.teks.trim()) {
-      showToast('Alamat lokasi penjemputan atau pengantaran wajib diisi.', 'danger');
-      setCurrentStep(3);
-      return;
-    }
-
-    setIsCaptchaOpen(true);
-  };
-
-  const handleCaptchaSuccess = async () => {
-    setIsCaptchaOpen(false);
-    setSubmitting(true);
-
-    const needsAddress = currentMethod === ORDER_METHODS.DIJEMPUT || currentMethod === ORDER_METHODS.DIKIRIM;
-    const itemsPayload = Object.entries(selectedItems).map(([service_id, qty]) => ({
-      service_id,
-      qty
-    }));
-
-    const now = new Date();
-    const orderId = 'ORD-' + now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0') + '-' + Math.floor(1000 + Math.random() * 9000);
-
-    const itemLines = itemsPayload.map((it, idx) => {
-      const s = services.find(x => x.id === it.service_id);
-      const name = s ? s.nama : 'Layanan';
-      const price = s ? s.harga * it.qty : 0;
-      return `${idx + 1}. ${name} (${it.qty}x) - ${formatPrice(price)}`;
-    }).join('\n');
-
-    const addressText = needsAddress && pickupLocation?.teks ? `\n*Alamat:* ${pickupLocation.teks}` : '';
-    const notesText = customer.catatan ? `\n*Catatan:* ${customer.catatan}` : '';
-
-    const waMessage = `Halo Lave Streat, saya membuat pesanan melalui website:
-
-*Nomor Tiket:* ${orderId}
-*Nama Pemesan:* ${customer.nama}
-*WhatsApp:* ${customer.telepon}
-*Metode:* ${(currentMethod || '').replace(/_/g, ' ').toUpperCase()}
-*Jadwal:* ${schedule.tanggal} (${schedule.slot})${addressText}${notesText}
-
-*Rincian Layanan:*
-${itemLines}
-
-*Total Estimasi:* ${formatPrice(calculateSubtotal())}
-
-Mohon konfirmasi dan informasi tindak lanjut penjemputan/pengerjaan sepatu saya. Terima kasih!`;
-
-    const targetWaNumber = (settings?.outlet_whatsapp || '6285128024120').replace(/\D/g, '');
-    const waUrl = `https://wa.me/${targetWaNumber}?text=${encodeURIComponent(waMessage)}`;
-    setWaRedirectUrl(waUrl);
-
+  const muatSlot = useCallback(async () => {
+    setSlots((x) => ({ ...x, loading: true, error: null }));
     try {
-      const payload = {
-        id: orderId,
-        pelanggan: customer,
-        items: itemsPayload,
-        metode: currentMethod,
-        alamat_jemput: currentMethod === ORDER_METHODS.DIJEMPUT ? pickupLocation : null,
-        alamat_antar: (currentMethod === ORDER_METHODS.DIJEMPUT || currentMethod === ORDER_METHODS.DIKIRIM) ? pickupLocation : null,
-        jadwal_tanggal: schedule.tanggal,
-        jadwal_slot: schedule.slot,
-        catatan: customer.catatan
-      };
-
-      const res = await ordersApi.createOrder(payload);
-      setCreatedOrder(res);
-      showToast('Pesanan berhasil! Struk sedang diunduh...', 'success');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-
-      try {
-        await downloadOrderReceiptPdf(res);
-      } catch {
-      }
-    } catch (err) {
-      showToast(err.message || 'Gagal mengirim pesanan. Silakan periksa koneksi Anda dan coba lagi.', 'danger');
-    } finally {
-      setSubmitting(false);
+      const list = await getPublicSlots();
+      setSlots({ loading: false, error: null, list });
+    } catch (e) {
+      setSlots({ loading: false, error: e.message, list: [] });
     }
-  };
+  }, []);
+
+  // Jadwal jemput dimuat di awal supaya langsung muncul di langkah 2
+  useEffect(() => {
+    muatSlot();
+  }, [muatSlot]);
+
+  const pasang = utama.reduce((n, x) => n + (qty[x.id] || 0), 0);
+
+  function ubahQty(id, n, jenis) {
+    setErrorKirim(null);
+    setQty((q) => {
+      const baru = { ...q, [id]: Math.max(0, n) };
+      if (jenis === 'utama') {
+        const total = utama.reduce((t, x) => t + (baru[x.id] || 0), 0);
+        for (const a of addons) if ((baru[a.id] || 0) > total) baru[a.id] = total;
+      }
+      return baru;
+    });
+  }
+
+  function pilihSlot(id) {
+    setErrorKirim(null);
+    setSlotId(id);
+  }
+
+  // Ganti tanggal jemput di kalender: jam yang dipilih di tanggal lain dilepas
+  function pilihTanggalJemput(d) {
+    setTanggalJemput(d);
+    if (slot && slot.tanggal !== d) setSlotId(null);
+  }
+
+  const dipilih = services.filter((x) => (qty[x.id] || 0) > 0).map((x) => ({ ...x, qty: qty[x.id] }));
+  const subtotal = Math.max(0, dipilih.reduce((t, x) => t + x.harga * x.qty, 0));
+  const area = areas.find((a) => a.id === areaId);
+  const ongkir = metode === 'jemput_antar' && area ? area.ongkir : 0;
+  const total = subtotal + ongkir;
+  const hari = totalHari(dipilih);
+  const slot = slots.list.find((x) => x.id === slotId);
+
+  // Hari datang: hari buka dalam 14 hari ke depan. Hari ini hanya jika outlet belum tutup.
+  const pilihanHari = useMemo(() => {
+    const out = [];
+    for (let i = 0; i < 14; i++) {
+      const d = todayWIB(i);
+      if (!isHariBuka(d, s)) continue;
+      if (i === 0 && nowWIBMinutes() >= timeToMinutes(s.jam_tutup)) continue;
+      out.push(d);
+    }
+    return out;
+  }, [s]);
+
+  let diterima = null;
+  if (metode === 'jemput_antar' && slot) diterima = naive(slot.tanggal, slot.jam_selesai);
+  if (metode === 'datang_sendiri' && tanggalDatang) {
+    diterima = Math.max(naive(tanggalDatang, s.jam_buka), nowNaive());
+  }
+  const siapIso = pasang > 0 && diterima != null ? hitungSiap(diterima, hari, s) : null;
+
+  // Apa yang masih kurang di tiap langkah (null = langkah itu sudah lengkap)
+  function cekKurang(n) {
+    if (n === 1) return pasang === 0 ? 'Pilih treatment dulu' : null;
+    if (n === 2) {
+      if (!metode) return 'Pilih: dijemput atau antar sendiri';
+      if (metode === 'jemput_antar') {
+        if (!areaId) return 'Pilih area kamu';
+        if (!slot) return 'Pilih jadwal jemput';
+        if (alamat.trim().length < 8) return 'Tulis alamat jemput';
+      }
+      if (metode === 'datang_sendiri' && !tanggalDatang) return 'Pilih hari kamu datang';
+      return null;
+    }
+    if (nama.trim().length < 2) return 'Isi nama kamu';
+    if (!waValid(wa)) return 'Isi nomor WhatsApp yang benar';
+    return null;
+  }
+
+  // Langkah yang diminta URL dibatasi sampai langkah pertama yang belum lengkap
+  const diminta = Math.min(3, Math.max(1, Number(searchParams.get('langkah')) || 1));
+  const maksLangkah = cekKurang(1) ? 1 : cekKurang(2) ? 2 : 3;
+  const langkah = Math.min(diminta, maksLangkah);
+  const kurang = cekKurang(langkah);
+  // Berapa entri riwayat di belakang yang masih langkah-langkah form ini
+  const mundurTersedia = location.state?.mundur || 0;
+
+  function keLangkah(n, { ganti = false, mundur = 0 } = {}) {
+    navigate(
+      { pathname: location.pathname, search: n > 1 ? `?langkah=${n}` : '' },
+      { replace: ganti, state: mundur ? { mundur } : null }
+    );
+  }
+
+  function kembaliKe(n) {
+    const jarak = langkah - n;
+    if (jarak <= 0) return;
+    if (jarak <= mundurTersedia) navigate(-jarak);
+    else keLangkah(n, { ganti: true });
+  }
+
+  // Samakan URL kalau langkah yang diminta belum boleh dibuka (misal setelah reload)
+  useEffect(() => {
+    if (diminta !== langkah) keLangkah(langkah, { ganti: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [diminta, langkah]);
+
+  // Pindah langkah: kembali ke atas, fokus ke judul pertanyaan
+  const langkahAwal = useRef(langkah);
+  useEffect(() => {
+    if (langkahAwal.current === langkah) return;
+    langkahAwal.current = langkah;
+    keAtas();
+    judulRef.current?.focus({ preventScroll: true });
+  }, [langkah]);
+
+  function lanjut() {
+    if (kurang || mengirim) return;
+    if (langkah < 3) keLangkah(langkah + 1, { mundur: mundurTersedia + 1 });
+    else kirim();
+  }
+
+  function pakaiLokasi() {
+    if (!navigator.geolocation) {
+      setLokasi({ status: 'error', lat: null, lng: null });
+      return;
+    }
+    setLokasi({ status: 'loading', lat: null, lng: null });
+    navigator.geolocation.getCurrentPosition(
+      (pos) => setLokasi({ status: 'ok', lat: pos.coords.latitude, lng: pos.coords.longitude }),
+      () => setLokasi({ status: 'error', lat: null, lng: null }),
+      { enableHighAccuracy: true, timeout: 15000 }
+    );
+  }
+
+  async function kirim() {
+    if (cekKurang(1) || cekKurang(2) || cekKurang(3) || mengirim) return;
+    setMengirim(true);
+    setErrorKirim(null);
+    try {
+      const kode = await createOrder({
+        nama: nama.trim(),
+        whatsapp: wa,
+        metode,
+        items: dipilih.map((x) => ({ service_id: x.id, qty: x.qty })),
+        area_id: metode === 'jemput_antar' ? areaId : null,
+        alamat: metode === 'jemput_antar' ? alamat.trim() : null,
+        lat: metode === 'jemput_antar' ? lokasi.lat : null,
+        lng: metode === 'jemput_antar' ? lokasi.lng : null,
+        slot_id: metode === 'jemput_antar' ? slotId : null,
+        tanggal_datang: metode === 'datang_sendiri' ? tanggalDatang : null,
+        catatan: catatan.trim() || null,
+        website
+      });
+      try {
+        localStorage.setItem(KUNCI_KONTAK, JSON.stringify({ nama: nama.trim(), wa }));
+      } catch {
+        /* abaikan */
+      }
+      // Ganti entri riwayat langkah terakhir supaya "kembali" tidak membuka form kosong
+      navigate(`/cek/${kode}?baru=1`, { replace: true });
+    } catch (e) {
+      setErrorKirim(e.message);
+      showToast(e.message, 'danger');
+      // Jadwal keburu penuh: kosongkan pilihan, otomatis kembali ke langkah 2
+      if (/jadwal/i.test(e.message)) {
+        setSlotId(null);
+        muatSlot();
+      }
+    } finally {
+      setMengirim(false);
+    }
+  }
+
+  // Kalender jemput: tanggal yang punya slot. Default ke tanggal slot terpilih atau tanggal pertama.
+  const tanggalAdaSlot = useMemo(() => [...new Set(slots.list.map((x) => x.tanggal))], [slots.list]);
+  const tglJemput =
+    (tanggalJemput && tanggalAdaSlot.includes(tanggalJemput) ? tanggalJemput : null) ||
+    slot?.tanggal ||
+    tanggalAdaSlot[0] ||
+    null;
+  const slotHariItu = slots.list.filter((x) => x.tanggal === tglJemput);
+
+  const info = LANGKAH[langkah - 1];
 
   return (
-    <div className="min-h-screen bg-brand-light/30 pb-20 page-smooth-enter">
-      <PageHeader
-        title={createdOrder ? 'Pesanan Berhasil' : 'Formulir Pemesanan'}
-        breadcrumb={[{ label: 'Pemesanan' }]}
-        subtitle={createdOrder
-          ? 'Terima kasih atas pesanan Anda. Tim teknisi dan kurir kami akan segera memproses.'
-          : 'Layanan cuci, pembersihan mendalam, dan sabun perawatan sepatu dengan fasilitas antar-jemput Sidoarjo dan Surabaya.'
-        }
-        bgImage="/services/white-clean.jpg"
-      />
+    <div className="pb-44">
+      {/* Progress bar: selalu terlihat di atas saat menggulir */}
+      <div className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-brand-200/60">
+        <div className="max-w-xl mx-auto px-4 pt-2.5 pb-1">
+          <ProgressSteps
+            steps={NAMA_LANGKAH}
+            current={langkah - 1}
+            onSelect={(i) => kembaliKe(i + 1)}
+            label={`Langkah ${langkah} dari ${LANGKAH.length}`}
+          />
+        </div>
+      </div>
 
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-8">
-
-        {createdOrder ? (
-          <div className="bg-white rounded-md border border-brand-200 p-6 sm:p-10 text-center shadow-xs">
-            <div className="w-14 h-14 rounded-md bg-success/15 text-success mx-auto flex items-center justify-center mb-4">
-              <CheckCircle2 className="w-8 h-8" />
-            </div>
-
-            <span className="text-[11px] font-bold uppercase tracking-widest text-slate-wet block mb-1">
-              Nomor Tiket Pesanan
-            </span>
-            <div className="text-2xl sm:text-3xl font-extrabold font-display text-brand-900 tracking-tight mb-3">
-              {createdOrder.id}
-            </div>
-
-            <p className="text-slate-wet text-sm sm:text-base leading-relaxed mb-6">
-              Terima kasih, <strong className="text-brand-900">{customer.nama}</strong>. Pesanan Anda berhasil disimpan di sistem Lave Streat. Tim kami akan segera menghubungi nomor WhatsApp Anda untuk konfirmasi jadwal.
-            </p>
-
-            <div className="bg-slate-50 rounded-md border border-brand-200 p-4 sm:p-5 text-left text-xs sm:text-sm space-y-2 mb-6">
-              <div className="flex justify-between py-1">
-                <span className="text-slate-wet">Pemesan:</span>
-                <span className="font-semibold text-brand-900">{customer.nama}</span>
-              </div>
-              <div className="flex justify-between py-1">
-                <span className="text-slate-wet">Nomor WhatsApp:</span>
-                <span className="font-semibold text-brand-900">{customer.telepon}</span>
-              </div>
-              <div className="flex justify-between py-1">
-                <span className="text-slate-wet">Metode:</span>
-                <span className="font-semibold text-brand-900 capitalize">{createdOrder.metode?.replace('_', ' ')}</span>
-              </div>
-              <div className="flex justify-between py-1">
-                <span className="text-slate-wet">Jadwal:</span>
-                <span className="font-semibold text-brand-900">{schedule.tanggal} ({schedule.slot})</span>
-              </div>
-              <div className="flex justify-between py-1 border-t border-brand-200/60 pt-2">
-                <span className="text-slate-wet">Total Estimasi:</span>
-                <span className="text-base font-bold text-brand-600">{formatPrice(createdOrder.total_harga)}</span>
-              </div>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3 justify-center items-center flex-wrap">
-              <Button
-                variant="primary"
-                size="md"
-                className="rounded-md bg-brand-900 hover:bg-brand-950 text-white flex items-center justify-center gap-2 w-full sm:w-auto px-5 py-2.5 shadow-xs"
-                onClick={() => downloadOrderReceiptPdf(createdOrder)}
-              >
-                <Printer size={16} weight="bold" />
-                <span>Unduh Struk PDF</span>
-              </Button>
-
-              <a
-                href={waRedirectUrl || `https://wa.me/${(settings?.outlet_whatsapp || '6285128024120').replace(/\D/g, '')}?text=${encodeURIComponent(
-                  `Halo Lave Streat, saya membuat pesanan di website dengan nomor tiket ${createdOrder.id} atas nama ${customer.nama}. Mohon konfirmasinya.`
-                )}`}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center justify-center gap-2 font-semibold rounded-md bg-success hover:bg-emerald-700 text-white px-5 py-2.5 text-sm transition-all duration-150 active:scale-[0.98] shadow-xs w-full sm:w-auto"
-              >
-                <MessageCircle className="w-4 h-4 shrink-0" />
-                <span>Buka WhatsApp</span>
-              </a>
-
-              <Button
-                variant="secondary"
-                size="md"
-                className="rounded-md w-full sm:w-auto"
-                onClick={() => {
-                  setCreatedOrder(null);
-                  setSelectedItems({});
-                  setCurrentStep(1);
-                }}
-              >
-                Buat Pesanan Baru
-              </Button>
-
-              <Link to="/" className="w-full sm:w-auto">
-                <Button variant="ghost" size="md" className="rounded-md w-full">
-                  Kembali ke Beranda
-                </Button>
-              </Link>
-            </div>
-          </div>
+      <div className="max-w-xl mx-auto px-4 pt-4">
+        {langkah > 1 ? (
+          <button
+            type="button"
+            onClick={() => kembaliKe(langkah - 1)}
+            className="-ml-1.5 h-9 pr-2 inline-flex items-center gap-0.5 text-sm font-semibold text-brand-600 rounded-md active:opacity-70"
+          >
+            <ChevronLeft className="w-5 h-5" /> Kembali
+          </button>
         ) : (
-          <div className="bg-white rounded-md border border-brand-200 shadow-xs overflow-hidden">
-            <div className="bg-snow-foam/70 border-b border-brand-200 px-5 sm:px-7 py-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                <div>
-                  <h2 className="text-base sm:text-lg font-bold text-brand-900 flex items-center gap-2">
-                    <span>Formulir Pemesanan</span>
-                  </h2>
-                  <p className="text-xs text-slate-wet mt-0.5">
-                    Lengkapi langkah pemesanan di bawah ini secara bertahap.
-                  </p>
-                </div>
-                <span className="hidden sm:inline-block text-xs font-semibold px-2.5 py-1 rounded-md bg-brand-100 text-brand-900 border border-brand-200 self-start sm:self-auto">
-                  Area Sidoarjo & Surabaya
-                </span>
-              </div>
+          <p className="h-9 flex items-center text-sm font-semibold text-slate-wet">Pesan cuci sepatu</p>
+        )}
+        <h1 ref={judulRef} tabIndex={-1} className="font-display font-extrabold text-2xl text-brand-900 outline-none">
+          {info.judul}
+        </h1>
+        {info.sub && <p className="text-sm text-slate-wet mt-1">{info.sub}</p>}
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-                {[
-                  { num: 1, title: '1. Layanan' },
-                  { num: 2, title: '2. Metode' },
-                  { num: 3, title: '3. Data & Waktu' },
-                  { num: 4, title: '4. Ringkasan' }
-                ].map((s) => {
-                  const isDone = currentStep > s.num;
-                  const isCurrent = currentStep === s.num;
-                  return (
-                    <div
-                      key={s.num}
-                      className={`p-2.5 rounded-md border transition-all ${
-                        isCurrent
-                          ? 'bg-white border-brand-600 shadow-xs ring-1 ring-brand-600/30'
-                          : isDone
-                          ? 'bg-brand-100/60 border-brand-200 text-brand-900'
-                          : 'bg-white/60 border-brand-200/60 opacity-60'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-[11px] shrink-0 ${
-                            isDone
-                              ? 'bg-success text-white'
-                              : isCurrent
-                              ? 'bg-brand-600 text-white'
-                              : 'bg-slate-200 text-slate-wet'
-                          }`}
-                        >
-                          {isDone ? <Check size={12} weight="bold" /> : s.num}
-                        </span>
-                        <span className={`text-xs font-bold truncate ${isCurrent ? 'text-brand-900' : 'text-slate-wet'}`}>
-                          {s.title}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="p-5 sm:p-7">
-              {currentStep === 1 && (
-                <div className="space-y-6">
-                  <div className="flex items-center justify-between gap-3 pb-3 border-b border-brand-200/80">
-                    <h3 className="font-bold text-sm sm:text-base text-brand-900">
-                      Langkah 1: Pilih Layanan & Produk
-                    </h3>
-                    <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-brand-100 text-brand-900 border border-brand-200 shrink-0">
-                      {totalItemCount} item dipilih
-                    </span>
-                  </div>
-
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setIsFilterDropdownOpen((prev) => !prev)}
-                      className="w-full flex items-center justify-between px-3.5 py-2.5 bg-white border border-brand-200 rounded-md text-xs sm:text-sm font-medium text-brand-900 hover:border-brand-600 transition-colors shadow-2xs cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2">
-                        <span className="text-slate-wet text-xs">Filter Kategori:</span>
-                        <span className="font-bold text-brand-900">
-                          {[
-                            { id: 'all', label: 'Semua Layanan & Produk' },
-                            { id: 'cuci', label: 'Cuci & Treatment' },
-                            { id: 'sabun', label: 'Produk Perawatan' }
-                          ].find((c) => c.id === activeCategory)?.label || 'Semua Layanan & Produk'}
-                        </span>
-                      </div>
-                      <ChevronDown
-                        className={`w-4 h-4 text-slate-wet transition-transform duration-200 ${
-                          isFilterDropdownOpen ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </button>
-
-                    {isFilterDropdownOpen && (
-                      <>
-                        <div
-                          className="fixed inset-0 z-20"
-                          onClick={() => setIsFilterDropdownOpen(false)}
-                        />
-                        <div className="absolute top-full left-0 right-0 mt-1 z-30 bg-white rounded-md border border-brand-200 shadow-lg py-1 animate-in fade-in zoom-in-95 duration-150">
-                          {[
-                            { id: 'all', label: 'Semua Layanan & Produk' },
-                            { id: 'cuci', label: 'Cuci & Treatment' },
-                            { id: 'sabun', label: 'Produk Perawatan' }
-                          ].map((opt) => {
-                            const isSelected = activeCategory === opt.id;
-                            return (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => {
-                                  setActiveCategory(opt.id);
-                                  setIsFilterDropdownOpen(false);
-                                }}
-                                className={`w-full flex items-center justify-between px-3.5 py-2 text-xs text-left transition-colors cursor-pointer ${
-                                  isSelected
-                                    ? 'bg-brand-50 text-brand-900 font-bold'
-                                    : 'text-slate-700 hover:bg-slate-50'
-                                }`}
-                              >
-                                <span>{opt.label}</span>
-                                {isSelected && (
-                                  <Check size={14} weight="bold" className="text-brand-600 shrink-0" />
-                                )}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </>
+        <div className="mt-5">
+          {/* 1. Layanan */}
+          {langkah === 1 && (
+            <>
+              <ul className="flex flex-col gap-2">
+                {utama.map((x) => (
+                  <li
+                    key={x.id}
+                    className={cn(
+                      'flex items-center gap-3 rounded-card border p-3 transition',
+                      qty[x.id] ? 'border-brand-600 bg-brand-light shadow-[inset_0_0_0_1px_#2F6FED]' : 'border-brand-200'
                     )}
-                  </div>
-
-                  {loadingServices ? (
-                    <div className="py-12 text-center text-xs text-slate-wet bg-slate-50 rounded-md border border-brand-200">
-                      Memuat daftar layanan Lave Streat...
+                  >
+                    {x.foto && <img src={x.foto} alt="" className="w-14 h-14 rounded-xl object-cover shrink-0 bg-brand-100" loading="lazy" />}
+                    <div className="min-w-0 flex-1">
+                      <p className="font-bold text-brand-900 leading-tight">{x.nama}</p>
+                      <p className="text-xs text-slate-wet line-clamp-3">{x.deskripsi}</p>
+                      <p className="text-sm mt-0.5">
+                        <span className="font-bold text-brand-600">{rupiah(x.harga)}</span>
+                        <span className="block sm:inline text-slate-wet text-xs whitespace-nowrap">
+                          <span className="hidden sm:inline"> · </span>Siap ±{x.durasi_hari} hari
+                        </span>
+                      </p>
                     </div>
-                  ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3">
-                      {filteredServices.map((service) => {
-                        const qty = selectedItems[service.id] || 0;
-                        const isSelected = qty > 0;
-                        return (
-                          <div
-                            key={service.id}
-                            className={`rounded-md border p-2.5 sm:p-3 flex flex-col justify-between transition-all ${
-                              isSelected
-                                ? 'border-brand-600 bg-brand-100/15 ring-1 ring-brand-600/30'
-                                : 'border-brand-200 hover:border-brand-600/40 bg-white'
-                            }`}
-                          >
-                            <div className="flex flex-col sm:flex-row gap-2 sm:gap-3 items-start mb-2">
-                              <img
-                                src={service.foto || '/services/deep-clean.jpg'}
-                                alt={service.nama}
-                                onError={(e) => {
-                                  e.currentTarget.src = '/services/deep-clean.jpg';
-                                }}
-                                className="w-full sm:w-16 h-24 sm:h-16 rounded-md object-cover bg-brand-100 border border-brand-200 shrink-0"
-                              />
-                              <div className="min-w-0 flex-1 w-full">
-                                <div className="flex items-center gap-1 mb-1">
-                                  <span className="text-[9px] sm:text-[10px] uppercase font-bold px-1.5 py-0.5 rounded-md bg-brand-100 text-brand-900 border border-brand-200 truncate">
-                                    {service.kategori === 'sabun' ? 'Produk' : service.kategori}
-                                  </span>
-                                </div>
-                                <h4 className="font-bold text-xs sm:text-sm text-brand-900 line-clamp-1">
-                                  {service.nama}
-                                </h4>
-                                <p className="text-[10px] sm:text-[11px] text-slate-wet line-clamp-1 mt-0.5">
-                                  {service.deskripsi}
-                                </p>
-                              </div>
-                            </div>
+                    <Stepper value={qty[x.id] || 0} onChange={(n) => ubahQty(x.id, n, 'utama')} label={x.nama} />
+                  </li>
+                ))}
+              </ul>
 
-                            <div className="flex items-center justify-between pt-2 border-t border-brand-200/60 mt-auto gap-1">
-                              <div className="min-w-0">
-                                <span className="text-[11px] sm:text-sm font-bold text-brand-600 block leading-tight">
-                                  {formatPrice(service.harga)}
-                                </span>
-                                <span className="text-[9px] sm:text-[11px] text-slate-wet block leading-none">/{service.satuan}</span>
-                              </div>
-
-                              <div className="shrink-0">
-                                {isSelected ? (
-                                  <div className="flex items-center gap-1 bg-white border border-brand-200 rounded-md p-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQtyChange(service.id, -1)}
-                                      className="w-5 h-5 sm:w-6 sm:h-6 rounded bg-brand-100 text-brand-900 flex items-center justify-center hover:bg-brand-200 transition-colors"
-                                      aria-label="Kurangi kuantitas"
-                                    >
-                                      <Minus size={10} weight="bold" />
-                                    </button>
-                                    <span className="text-[11px] sm:text-xs font-bold w-4 sm:w-5 text-center text-brand-900">
-                                      {qty}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleQtyChange(service.id, 1)}
-                                      className="w-5 h-5 sm:w-6 sm:h-6 rounded bg-brand-600 text-white flex items-center justify-center hover:bg-brand-900 transition-colors"
-                                      aria-label="Tambah kuantitas"
-                                    >
-                                      <Plus size={10} weight="bold" />
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleQtyChange(service.id, 1)}
-                                    className="px-2.5 py-1 rounded-md text-[11px] sm:text-xs font-semibold bg-brand-100/60 hover:bg-brand-100 text-brand-900 border border-brand-200 transition-colors whitespace-nowrap"
-                                  >
-                                    + Pilih
-                                  </button>
-                                )}
-                              </div>
-                            </div>
+              {addons.length > 0 && pasang > 0 && (
+                <div className="mt-4">
+                  <button
+                    type="button"
+                    onClick={() => setBukaAddon((v) => !v)}
+                    className="w-full text-left text-sm font-semibold text-brand-600 inline-flex items-center justify-between gap-2 rounded-card border border-dashed border-brand-200 bg-white/60 px-3 py-3"
+                    aria-expanded={bukaAddon}
+                  >
+                    Sepatu putih, suede, kulit, boots, atau sepatu anak?
+                    <ChevronDown className={cn('w-4 h-4 shrink-0 transition', bukaAddon && 'rotate-180')} />
+                  </button>
+                  {bukaAddon && (
+                    <ul className="mt-2 flex flex-col gap-2">
+                      {addons.map((x) => (
+                        <li
+                          key={x.id}
+                          className={cn(
+                            'flex min-h-[3.5rem] items-center gap-3 rounded-card border px-3 py-2 transition',
+                            qty[x.id] ? 'border-brand-600 bg-brand-light shadow-[inset_0_0_0_1px_#2F6FED]' : 'border-brand-200 bg-white'
+                          )}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-brand-900 text-sm leading-tight">{x.nama}</p>
+                            <p className="text-xs text-slate-wet">
+                              {x.harga >= 0 ? '+' : ''}
+                              {rupiah(x.harga)} per pasang
+                              {x.durasi_hari > 0 && <span className="whitespace-nowrap"> · +{x.durasi_hari} hari</span>}
+                            </p>
                           </div>
-                        );
-                      })}
+                          <Stepper value={qty[x.id] || 0} onChange={(n) => ubahQty(x.id, n, 'addon')} max={pasang} label={x.nama} />
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* 2. Cara serah & jadwal */}
+          {langkah === 2 && (
+            <>
+              <div className="grid grid-cols-2 gap-2">
+                <Pilihan
+                  tegak
+                  aktif={metode === 'jemput_antar'}
+                  onClick={() => setMetode('jemput_antar')}
+                  icon={Truck}
+                  judul="Dijemput & diantar balik"
+                  sub={areas.length ? `Ongkir mulai ${rupiah(Math.min(...areas.map((a) => a.ongkir)))}` : 'Belum tersedia'}
+                  disabled={!areas.length}
+                />
+                <Pilihan
+                  tegak
+                  aktif={metode === 'datang_sendiri'}
+                  onClick={() => setMetode('datang_sendiri')}
+                  icon={Store}
+                  judul="Antar & ambil sendiri"
+                  sub="Gratis, ke outlet"
+                />
+              </div>
+
+              {metode === 'jemput_antar' && (
+                <div className="mt-6 grid gap-6">
+                  {areas.length > 1 && (
+                    <div>
+                      <p className="text-sm font-semibold text-brand-900 mb-2">Area kamu</p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {areas.map((a) => (
+                          <Pilihan
+                            key={a.id}
+                            aktif={areaId === a.id}
+                            onClick={() => setAreaId(a.id)}
+                            judul={a.nama}
+                            sub={`+${rupiah(a.ongkir)} ongkir`}
+                          />
+                        ))}
+                      </div>
+                      <p className="text-xs text-slate-wet mt-2">Di luar area ini? Chat kami di WhatsApp dulu.</p>
                     </div>
                   )}
 
-                  <div className="pt-4 border-t border-brand-200 flex flex-col sm:flex-row items-center justify-between gap-3">
-                    <div className="text-xs text-slate-wet">
-                      Subtotal: <strong className="text-brand-900 text-sm">{formatPrice(calculateSubtotal())}</strong> ({totalItemCount} item)
-                    </div>
-
-                    <Button
-                      variant="primary"
-                      size="md"
-                      onClick={handleNextFromStep1}
-                      className="w-full sm:w-auto rounded-md font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 bg-brand-600 hover:bg-brand-900 text-white"
-                    >
-                      <span>Lanjutkan</span>
-                      <ArrowRight size={16} weight="bold" />
-                    </Button>
-                  </div>
-                </div>
-              )}
-
-              {currentStep === 2 && (
-                <div className="space-y-6">
-                  <div className="pb-3 border-b border-brand-200/80">
-                    <h3 className="font-bold text-sm sm:text-base text-brand-900">
-                      Langkah 2: Pilih Metode Penyerahan
-                    </h3>
-                    <p className="text-xs text-slate-wet mt-0.5">
-                      Pilih bagaimana barang diserahkan antara Anda dan tim Lave Streat.
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                    {hasShoeTreatment ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setMethod(ORDER_METHODS.DIJEMPUT)}
-                          className={`rounded-md border p-4 text-left transition-all relative ${
-                            currentMethod === ORDER_METHODS.DIJEMPUT
-                              ? 'border-brand-600 bg-brand-100/25 ring-1 ring-brand-600/30'
-                              : 'border-brand-200 hover:border-brand-600/40 bg-white'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between mb-2">
-                            <div className="w-9 h-9 rounded-md bg-brand-600 text-white flex items-center justify-center">
-                              <Truck size={20} weight="bold" />
-                            </div>
-                            <span className="text-[10px] font-bold uppercase tracking-wider bg-brand-600 text-white px-2 py-0.5 rounded-md">
-                              Rekomendasi
-                            </span>
-                          </div>
-                          <div className="font-bold text-sm text-brand-900 mb-0.5">
-                            Dijemput Kurir Lave Streat
-                          </div>
-                          <p className="text-xs text-slate-wet leading-relaxed">
-                            Kurir kami mengambil sepatu langsung ke rumah atau kantor Anda di area Sidoarjo dan Surabaya.
-                          </p>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setMethod(ORDER_METHODS.ANTAR_SENDIRI)}
-                          className={`rounded-md border p-4 text-left transition-all ${
-                            currentMethod === ORDER_METHODS.ANTAR_SENDIRI
-                              ? 'border-brand-600 bg-brand-100/25 ring-1 ring-brand-600/30'
-                              : 'border-brand-200 hover:border-brand-600/40 bg-white'
-                          }`}
-                        >
-                          <div className="w-9 h-9 rounded-md bg-brand-100 text-brand-900 flex items-center justify-center mb-2">
-                            <Storefront size={20} weight="bold" />
-                          </div>
-                          <div className="font-bold text-sm text-brand-900 mb-0.5">
-                            Antar Sendiri ke Outlet
-                          </div>
-                          <p className="text-xs text-slate-wet leading-relaxed">
-                            Anda mengantar langsung ke studio Lave Streat di {settings?.outlet_address || DEFAULT_OUTLET_LOCATION.address}.
-                          </p>
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setMethod(ORDER_METHODS.DIKIRIM)}
-                          className={`rounded-md border p-4 text-left transition-all ${
-                            currentMethod === ORDER_METHODS.DIKIRIM
-                              ? 'border-brand-600 bg-brand-100/25 ring-1 ring-brand-600/30'
-                              : 'border-brand-200 hover:border-brand-600/40 bg-white'
-                          }`}
-                        >
-                          <div className="w-9 h-9 rounded-md bg-brand-600 text-white flex items-center justify-center mb-2">
-                            <Package size={20} weight="bold" />
-                          </div>
-                          <div className="font-bold text-sm text-brand-900 mb-0.5">
-                            Dikirim Langsung ke Alamat
-                          </div>
-                          <p className="text-xs text-slate-wet leading-relaxed">
-                            Produk sabun dan perawatan dikirim melalui kurir langsung ke alamat Anda.
-                          </p>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setMethod(ORDER_METHODS.AMBIL_SENDIRI)}
-                          className={`rounded-md border p-4 text-left transition-all ${
-                            currentMethod === ORDER_METHODS.AMBIL_SENDIRI
-                              ? 'border-brand-600 bg-brand-100/25 ring-1 ring-brand-600/30'
-                              : 'border-brand-200 hover:border-brand-600/40 bg-white'
-                          }`}
-                        >
-                          <div className="w-9 h-9 rounded-md bg-brand-100 text-brand-900 flex items-center justify-center mb-2">
-                            <Storefront size={20} weight="bold" />
-                          </div>
-                          <div className="font-bold text-sm text-brand-900 mb-0.5">
-                            Ambil di Outlet
-                          </div>
-                          <p className="text-xs text-slate-wet leading-relaxed">
-                            Ambil produk secara langsung di studio Lave Streat Sidoarjo.
-                          </p>
-                        </button>
-                      </>
+                  <div>
+                    <p className="text-sm font-semibold text-brand-900 mb-2">Kapan dijemput?</p>
+                    {slots.loading && <Spinner />}
+                    {slots.error && <ErrorBox message={slots.error} onRetry={muatSlot} />}
+                    {!slots.loading && !slots.error && slots.list.length === 0 && (
+                      <p className="text-sm rounded-card bg-sand-100 text-brand-900 p-3">
+                        Jadwal jemput sedang penuh. Pilih “antar sendiri” atau chat kami di WhatsApp.
+                      </p>
                     )}
-                  </div>
-
-                  <div className="pt-4 border-t border-brand-200 flex items-center justify-between gap-3">
-                    <Button
-                      variant="secondary"
-                      size="md"
-                      onClick={() => setCurrentStep(1)}
-                      className="rounded-md flex items-center gap-1.5"
-                    >
-                      <ArrowLeft size={16} weight="bold" />
-                      <span>Kembali</span>
-                    </Button>
-
-                    <Button
-                      variant="primary"
-                      size="md"
-                      onClick={handleNextFromStep2}
-                      className="rounded-md font-bold text-xs sm:text-sm flex items-center gap-1.5 bg-brand-600 hover:bg-brand-900 text-white"
-                    >
-                      <span>Lanjutkan</span>
-                      <ArrowRight size={16} weight="bold" />
-                    </Button>
-                  </div>
-                </div>
-              )}
-
-              {currentStep === 3 && (
-                <div className="space-y-6">
-                  <div className="pb-3 border-b border-brand-200/80">
-                    <h3 className="font-bold text-sm sm:text-base text-brand-900">
-                      Langkah 3: Data Pemesan & Jadwal
-                    </h3>
-                    <p className="text-xs text-slate-wet mt-0.5">
-                      Lengkapi identitas pemesan, waktu penjemputan, dan alamat pengiriman.
-                    </p>
-                  </div>
-
-                  <div className="space-y-3.5">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                      <Input
-                        label="Nama Lengkap"
-                        value={customer.nama}
-                        onChange={(e) => setCustomer({ ...customer, nama: e.target.value })}
-                        placeholder="Nama lengkap pemesan"
-                        required
-                        className="text-sm"
-                      />
-                      <Input
-                        label="Nomor WhatsApp"
-                        value={customer.telepon}
-                        onChange={(e) => setCustomer({ ...customer, telepon: e.target.value })}
-                        placeholder="Contoh: 081234567890"
-                        required
-                        className="text-sm"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                      <Input
-                        label="Email (Opsional)"
-                        type="email"
-                        value={customer.email}
-                        onChange={(e) => setCustomer({ ...customer, email: e.target.value })}
-                        placeholder="nama@email.com"
-                        className="text-sm"
-                      />
-                      <Input
-                        label="Catatan Khusus (Opsional)"
-                        value={customer.catatan}
-                        onChange={(e) => setCustomer({ ...customer, catatan: e.target.value })}
-                        placeholder="Contoh: Titip di pos satpam / noda minyak di midsole"
-                        className="text-sm"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                      <Input
-                        label="Pilih Tanggal"
-                        type="date"
-                        min={getLocalDateString(0)}
-                        value={schedule.tanggal}
-                        onChange={(e) => setSchedule({ ...schedule, tanggal: e.target.value })}
-                        required
-                        className="text-sm"
-                      />
-                      <Select
-                        label="Slot Waktu"
-                        value={schedule.slot}
-                        onChange={(e) => setSchedule({ ...schedule, slot: e.target.value })}
-                        options={[
-                          { value: 'pagi', label: 'Pagi (09:00 - 12:00 WIB)' },
-                          { value: 'siang', label: 'Siang (13:00 - 16:00 WIB)' },
-                          { value: 'sore', label: 'Sore (16:00 - 19:00 WIB)' }
-                        ]}
-                        className="text-sm"
-                      />
-                    </div>
-
-                    {(currentMethod === ORDER_METHODS.DIJEMPUT || currentMethod === ORDER_METHODS.DIKIRIM) && (
-                      <div className="pt-2">
-                        <LocationPicker
-                          value={pickupLocation}
-                          onChange={(loc) => setPickupLocation(loc)}
-                          height="260px"
-                          label={currentMethod === ORDER_METHODS.DIJEMPUT ? 'Titik Penjemputan di Peta' : 'Titik Pengiriman di Peta'}
+                    {slots.list.length > 0 && (
+                      <>
+                        <CalendarMonth
+                          tersedia={tanggalAdaSlot}
+                          dipilih={tglJemput}
+                          onPilih={pilihTanggalJemput}
+                          label="Tanggal jemput"
                         />
-                      </div>
+                        {tglJemput && (
+                          <div className="mt-4">
+                            <p className="text-sm text-slate-wet mb-2">
+                              Jam jemput · <span className="font-semibold text-brand-900">{hariRelatif(tglJemput)}</span>
+                            </p>
+                            <div className="grid grid-cols-2 gap-2">
+                              {slotHariItu.map((x) => (
+                                <Pilihan
+                                  key={x.id}
+                                  aktif={slotId === x.id}
+                                  onClick={() => pilihSlot(x.id)}
+                                  judul={rentangJam(x.jam_mulai, x.jam_selesai)}
+                                  sub={x.sisa <= 2 ? `Sisa ${x.sisa} tempat` : 'Tersedia'}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
 
-                  <div className="pt-4 border-t border-brand-200 flex items-center justify-between gap-3">
-                    <Button
-                      variant="secondary"
-                      size="md"
-                      onClick={() => setCurrentStep(2)}
-                      className="rounded-md flex items-center gap-1.5"
+                  <div>
+                    <Textarea
+                      id="alamat"
+                      label="Alamat jemput"
+                      value={alamat}
+                      onChange={(e) => setAlamat(e.target.value)}
+                      placeholder="Nama jalan, nomor rumah, patokan"
+                      maxLength={300}
+                      rows={2}
+                      autoComplete="street-address"
+                    />
+                    <button
+                      type="button"
+                      onClick={pakaiLokasi}
+                      className="mt-1 h-10 text-sm font-semibold text-brand-600 inline-flex items-center gap-1.5 hover:underline disabled:opacity-60"
+                      disabled={lokasi.status === 'loading'}
                     >
-                      <ArrowLeft size={16} weight="bold" />
-                      <span>Kembali</span>
-                    </Button>
-
-                    <Button
-                      variant="primary"
-                      size="md"
-                      onClick={handleNextFromStep3}
-                      className="rounded-md font-bold text-xs sm:text-sm flex items-center gap-1.5 bg-brand-600 hover:bg-brand-900 text-white"
-                    >
-                      <span>Lanjutkan</span>
-                      <ArrowRight size={16} weight="bold" />
-                    </Button>
+                      {lokasi.status === 'ok' ? <Check className="w-4 h-4 text-success" /> : <LocateFixed className="w-4 h-4" />}
+                      {lokasi.status === 'ok'
+                        ? 'Lokasi tersimpan (opsional)'
+                        : lokasi.status === 'loading'
+                          ? 'Mencari lokasi…'
+                          : 'Pakai lokasi saya (opsional)'}
+                    </button>
+                    {lokasi.status === 'error' && (
+                      <p className="text-xs text-slate-wet">Lokasi tidak bisa diambil. Alamat saja sudah cukup.</p>
+                    )}
                   </div>
                 </div>
               )}
 
-              {currentStep === 4 && (
-                <div className="space-y-6">
-                  <div className="pb-3 border-b border-brand-200/80">
-                    <h3 className="font-bold text-sm sm:text-base text-brand-900">
-                      Langkah 4: Ringkasan & Konfirmasi Pesanan
-                    </h3>
-                    <p className="text-xs text-slate-wet mt-0.5">
-                      Periksa kembali rincian pesanan Anda sebelum mengirimkan data ke sistem.
+              {metode === 'datang_sendiri' && (
+                <div className="mt-6">
+                  <p className="text-sm font-semibold text-brand-900 mb-2">Kapan kamu datang?</p>
+                  <CalendarMonth
+                    tersedia={pilihanHari}
+                    dipilih={tanggalDatang}
+                    onPilih={setTanggalDatang}
+                    label="Tanggal datang ke outlet"
+                  />
+                  {tanggalDatang && (
+                    <p className="mt-3 text-sm text-slate-wet">
+                      Datang · <span className="font-semibold text-brand-900">{hariRelatif(tanggalDatang)}</span>
                     </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="bg-slate-50/80 rounded-md border border-brand-200 p-4 space-y-3">
-                      <div className="flex items-center justify-between pb-2 border-b border-brand-200">
-                        <div className="flex items-center gap-2">
-                          <ShoppingBag size={18} className="text-brand-600" weight="bold" />
-                          <h4 className="font-bold text-xs sm:text-sm text-brand-900">Item Layanan</h4>
-                        </div>
-                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-brand-100 text-brand-900 border border-brand-200">
-                          {totalItemCount} item
-                        </span>
-                      </div>
-
-                      <div className="divide-y divide-brand-200/60 max-h-52 overflow-y-auto pr-1">
-                        {Object.entries(selectedItems).map(([id, qty]) => {
-                          const s = services.find((item) => item.id === id);
-                          if (!s) return null;
-                          return (
-                            <div key={id} className="py-2 flex items-center justify-between text-xs">
-                              <div className="min-w-0 pr-2">
-                                <div className="font-bold text-brand-900 truncate">{s.nama}</div>
-                                <div className="text-[11px] text-slate-wet">
-                                  {qty} x {formatPrice(s.harga)}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <span className="font-bold text-brand-900">
-                                  {formatPrice(s.harga * qty)}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleQtyChange(id, -qty)}
-                                  className="text-slate-wet hover:text-danger p-1 rounded-md transition-colors"
-                                  title="Hapus item"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      <div className="pt-2 border-t border-brand-200 flex items-center justify-between">
-                        <span className="text-xs font-semibold text-brand-900">Total Estimasi:</span>
-                        <span className="text-base font-bold font-display text-brand-600">
-                          {formatPrice(calculateSubtotal())}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="bg-slate-50/80 rounded-md border border-brand-200 p-4 space-y-2.5 text-xs">
-                      <h4 className="font-bold text-xs sm:text-sm text-brand-900 pb-2 border-b border-brand-200">
-                        Data Pengantaran & Kontak
-                      </h4>
-
-                      <div className="space-y-1.5">
-                        <div className="flex justify-between">
-                          <span className="text-slate-wet">Nama:</span>
-                          <span className="font-semibold text-brand-900">{customer.nama}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-wet">WhatsApp:</span>
-                          <span className="font-semibold text-brand-900">{customer.telepon}</span>
-                        </div>
-                        {customer.email && (
-                          <div className="flex justify-between">
-                            <span className="text-slate-wet">Email:</span>
-                            <span className="font-semibold text-brand-900">{customer.email}</span>
-                          </div>
-                        )}
-                        <div className="flex justify-between">
-                          <span className="text-slate-wet">Metode:</span>
-                          <span className="font-semibold text-brand-900 capitalize">
-                            {currentMethod === ORDER_METHODS.DIJEMPUT ? 'Dijemput Kurir Lave Streat' :
-                             currentMethod === ORDER_METHODS.ANTAR_SENDIRI ? 'Antar Sendiri ke Studio Outlet' :
-                             currentMethod === ORDER_METHODS.DIKIRIM ? 'Dikirim Kurir ke Alamat' : 'Ambil di Outlet'}
-                          </span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-wet">Jadwal:</span>
-                          <span className="font-semibold text-brand-900">
-                            {schedule.tanggal} ({schedule.slot})
-                          </span>
-                        </div>
-                        {(currentMethod === ORDER_METHODS.DIJEMPUT || currentMethod === ORDER_METHODS.DIKIRIM) && pickupLocation.teks && (
-                          <div className="pt-1 border-t border-brand-200/60 text-[11px] text-slate-wet line-clamp-2">
-                            Alamat: <span className="font-medium text-brand-900">{pickupLocation.teks}</span>
-                          </div>
-                        )}
-                        {customer.catatan && (
-                          <div className="pt-1 border-t border-brand-200/60 text-[11px] text-slate-wet italic">
-                            Catatan: {customer.catatan}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 rounded-md bg-brand-light/60 border border-brand-200 flex items-start gap-2.5 text-xs text-brand-900">
-                    <ShieldCheck size={20} className="text-brand-600 shrink-0 mt-0.5" />
+                  )}
+                  <p className="text-xs text-slate-wet mt-3 flex gap-1.5">
+                    <Clock className="w-3.5 h-3.5 shrink-0 mt-px" />
                     <span>
-                      Verifikasi puzzle keamanan akan muncul setelah tombol Pesan Sekarang ditekan untuk mencegah bot dan spam. Pembayaran dilakukan secara off-platform saat proses serah terima.
+                      Outlet buka {jam(s.jam_buka)}–{jam(s.jam_tutup)} WIB. {s.outlet_alamat}
                     </span>
-                  </div>
-
-                  <div className="pt-4 border-t border-brand-200 flex flex-col sm:flex-row items-center justify-between gap-3">
-                    <Button
-                      variant="secondary"
-                      size="md"
-                      onClick={() => setCurrentStep(3)}
-                      className="w-full sm:w-auto rounded-md flex items-center justify-center gap-1.5"
-                    >
-                      <ArrowLeft size={16} weight="bold" />
-                      <span>Kembali</span>
-                    </Button>
-
-                    <Button
-                      variant="primary"
-                      size="lg"
-                      onClick={handleInitiateOrder}
-                      disabled={submitting || totalItemCount === 0}
-                      className="w-full sm:w-auto rounded-md font-bold text-sm px-6 h-11 flex items-center justify-center gap-2 bg-brand-600 hover:bg-brand-900 text-white shadow-xs"
-                    >
-                      {submitting ? (
-                        'Memproses Pesanan...'
-                      ) : (
-                        <>
-                          <Check size={18} weight="bold" />
-                          <span>Pesan Sekarang</span>
-                        </>
-                      )}
-                    </Button>
-                  </div>
+                  </p>
                 </div>
               )}
-            </div>
-          </div>
-        )}
+            </>
+          )}
 
+          {/* 3. Kontak */}
+          {langkah === 3 && (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Input
+                  id="nama"
+                  label="Nama"
+                  value={nama}
+                  onChange={(e) => setNama(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      waRef.current?.focus();
+                    }
+                  }}
+                  autoComplete="name"
+                  enterKeyHint="next"
+                  maxLength={60}
+                  placeholder="Nama kamu"
+                />
+                <Input
+                  ref={waRef}
+                  id="wa"
+                  label="Nomor WhatsApp"
+                  type="tel"
+                  inputMode="tel"
+                  value={wa}
+                  onChange={(e) => setWa(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      lanjut();
+                    }
+                  }}
+                  autoComplete="tel"
+                  enterKeyHint="send"
+                  placeholder="0812 3456 7890"
+                />
+              </div>
+              {/* Jebakan bot: tidak terlihat oleh manusia */}
+              <div className="absolute -left-[9999px] w-px h-px overflow-hidden" aria-hidden="true">
+                <label htmlFor="website">Website</label>
+                <input id="website" tabIndex={-1} autoComplete="off" value={website} onChange={(e) => setWebsite(e.target.value)} />
+              </div>
+              {!bukaCatatan ? (
+                <button type="button" onClick={() => setBukaCatatan(true)} className="mt-2 h-10 text-sm font-semibold text-brand-600 hover:underline">
+                  + Tambah catatan
+                </button>
+              ) : (
+                <Textarea
+                  id="catatan"
+                  label="Catatan (opsional)"
+                  className="mt-4"
+                  value={catatan}
+                  onChange={(e) => setCatatan(e.target.value)}
+                  maxLength={300}
+                  rows={2}
+                  placeholder="Misal: tali sepatu ikut dicuci, sol sudah lepas sedikit"
+                />
+              )}
+            </>
+          )}
+        </div>
       </div>
 
-      <SliderCaptchaModal
-        isOpen={isCaptchaOpen}
-        onClose={() => setIsCaptchaOpen(false)}
-        onSuccess={handleCaptchaSuccess}
-        title="Verifikasi Keamanan Pemesanan"
+      <BarBawah
+        langkah={langkah}
+        pasang={pasang}
+        hari={hari}
+        siapIso={siapIso}
+        total={total}
+        ongkir={ongkir}
+        kurang={kurang}
+        errorKirim={errorKirim}
+        mengirim={mengirim}
+        onLanjut={lanjut}
       />
+    </div>
+  );
+}
+
+
+function BarBawah({ langkah, pasang, hari, siapIso, total, ongkir, kurang, errorKirim, mengirim, onLanjut }) {
+  const w = siapIso ? waktuSiap(siapIso) : null;
+  const terakhir = langkah === 3;
+  return (
+    <div className="fixed bottom-0 inset-x-0 z-40 bg-white border-t border-brand-200 shadow-[0_-8px_24px_rgba(10,61,102,0.08)]">
+      <div className="max-w-xl mx-auto px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+        <div className="flex items-center gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="font-display font-extrabold text-xl text-brand-900 tabular-nums leading-tight">{rupiah(total)}</p>
+            <p className="text-sm text-brand-900 leading-snug truncate">
+              {w ? (
+                <>
+                  <span className="text-slate-wet">Siap </span>
+                  <span className="font-semibold">
+                    {hariRelatif(w.dateStr)} · {w.jam}
+                  </span>
+                </>
+              ) : pasang > 0 ? (
+                <>
+                  <span className="text-slate-wet">Siap </span>
+                  <span className="font-semibold">± {hari} hari</span>
+                </>
+              ) : (
+                <span className="text-slate-wet">Belum ada pilihan</span>
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onLanjut}
+            disabled={Boolean(kurang) || mengirim}
+            className="h-12 px-6 rounded-full bg-brand-600 text-white font-bold inline-flex items-center gap-2 shrink-0 hover:bg-brand-900 active:scale-[0.97] transition disabled:bg-brand-200 disabled:text-brand-900/60 disabled:pointer-events-none"
+          >
+            {mengirim && <Spinner className="text-white w-4 h-4" />}
+            {terakhir ? 'Pesan' : 'Lanjut'}
+            {!terakhir && <ArrowRight className="w-4 h-4" />}
+          </button>
+        </div>
+        {(errorKirim || kurang || ongkir > 0) && (
+          <p className={cn('text-xs mt-1.5', errorKirim ? 'text-danger font-medium' : 'text-slate-wet')} role={errorKirim ? 'alert' : undefined}>
+            {errorKirim || kurang || `Sudah termasuk ongkir antar-jemput ${rupiah(ongkir)}`}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

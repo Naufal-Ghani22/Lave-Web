@@ -1,82 +1,83 @@
-import React, { useState } from "react";
-import { Outlet, Navigate, useLocation } from "react-router-dom";
-import { AdminSidebar } from "../../components/layout/AdminSidebar";
-import { AdminTopbar } from "../../components/layout/AdminTopbar";
-import { AdminBottomNav } from "../../components/layout/AdminBottomNav";
-import { useAuth } from "../../context/AuthContext";
+import React from 'react';
+import { Navigate, NavLink, Outlet } from 'react-router-dom';
+import { CalendarClock, ClipboardList, House, Settings, Tag, LogOut } from 'lucide-react';
+import { useAdminAuth } from '../../context/AdminAuthContext';
+import { signOut } from '../../lib/api';
+import { PageLoader } from '../../components/common/Controls';
+import { cn } from '../../lib/utils';
+
+const MENU = [
+  { to: '/admin', label: 'Hari Ini', icon: House, end: true },
+  { to: '/admin/pesanan', label: 'Pesanan', icon: ClipboardList },
+  { to: '/admin/jadwal', label: 'Jadwal', icon: CalendarClock },
+  { to: '/admin/layanan', label: 'Layanan', icon: Tag },
+  { to: '/admin/pengaturan', label: 'Pengaturan', icon: Settings }
+];
 
 export function AdminLayout() {
-  const { user, loading } = useAuth();
-  const location = useLocation();
-  const [sidebarOpen, setSidebarOpen] = useState(
-    typeof window !== "undefined" ? window.innerWidth >= 1024 : true,
-  );
-
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-brand-light flex items-center justify-center text-brand-900 font-semibold text-base">
-        Memverifikasi sesi admin...
-      </div>
-    );
-  }
-
-  if (!user) {
-    return <Navigate to="/admin/login" replace state={{ from: location }} />;
-  }
-
-  const getPageTitle = (pathname) => {
-    if (pathname === "/admin") return "Dashboard Ringkasan";
-    if (pathname.startsWith("/admin/orders/")) return "Detail Pesanan";
-    if (pathname === "/admin/orders") return "Kelola Pesanan";
-    if (pathname === "/admin/services/new") return "Tambah Layanan Baru";
-    if (pathname.includes("/admin/services/") && pathname.endsWith("/edit"))
-      return "Edit Layanan";
-    if (pathname === "/admin/services") return "Kelola Layanan & Produk";
-    if (pathname === "/admin/gallery/new") return "Tambah Before-After";
-    if (pathname.includes("/admin/gallery/") && pathname.endsWith("/edit"))
-      return "Edit Before-After";
-    if (pathname === "/admin/gallery") return "Kelola Galeri Before-After";
-    if (pathname === "/admin/testimonials/new") return "Tambah Testimoni";
-    if (pathname.includes("/admin/testimonials/") && pathname.endsWith("/edit"))
-      return "Edit Testimoni";
-    if (pathname === "/admin/testimonials") return "Kelola Testimoni";
-    if (pathname === "/admin/content") return "Kelola Konten Landing Page";
-    if (pathname === "/admin/settings") return "Pengaturan Outlet";
-    return "Panel Admin";
-  };
+  const { loading, session, isAdmin } = useAdminAuth();
+  if (loading) return <PageLoader />;
+  if (!session || !isAdmin) return <Navigate to="/admin/masuk" replace />;
 
   return (
-    <div className="min-h-screen bg-[#F8FBFE] flex">
-      <AdminSidebar
-        isOpen={sidebarOpen}
-        onClose={() => setSidebarOpen(false)}
-      />
-
-      <div
-        className={`flex flex-col grow w-full transition-all duration-300 ease-in-out ${sidebarOpen ? "lg:pl-64" : "lg:pl-0"}`}
-      >
-        <AdminTopbar
-          title={getPageTitle(location.pathname)}
-          onToggleSidebar={() => setSidebarOpen(!sidebarOpen)}
-          isSidebarOpen={sidebarOpen}
-        />
-
-        <main className="grow px-3 sm:px-5 lg:px-6 py-4 sm:py-5 pb-24 sm:pb-8 overflow-x-auto w-full">
-          <div className="w-full">
-            <React.Suspense
-              fallback={
-                <div className="min-h-[40vh] flex items-center justify-center">
-                  <div className="w-8 h-8 border-4 border-brand-200 border-t-brand-600 rounded-full animate-spin" />
-                </div>
-              }
-            >
-              <Outlet />
-            </React.Suspense>
+    <div className="min-h-dvh bg-brand-light">
+      <header className="sticky top-0 z-30 bg-brand-900 text-white">
+        <div className="max-w-5xl mx-auto px-4 h-14 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <img src="/logo.png" alt="" className="h-8 w-auto invert" />
+            <span className="font-bold text-sm">Admin</span>
           </div>
-        </main>
+          <nav className="hidden md:flex items-center gap-1 text-sm">
+            {MENU.map((m) => (
+              <NavLink
+                key={m.to}
+                to={m.to}
+                end={m.end}
+                className={({ isActive }) =>
+                  cn('px-3 py-2 rounded-md inline-flex items-center gap-1.5', isActive ? 'bg-white/15 font-semibold' : 'text-white/75 hover:text-white')
+                }
+              >
+                <m.icon className="w-4 h-4" /> {m.label}
+              </NavLink>
+            ))}
+          </nav>
+          <button type="button" onClick={signOut} className="text-white/75 hover:text-white text-sm inline-flex items-center gap-1.5">
+            <LogOut className="w-4 h-4" /> <span className="hidden sm:inline">Keluar</span>
+          </button>
+        </div>
+      </header>
 
-        <AdminBottomNav />
+      <main className="max-w-5xl mx-auto px-4 pt-5 pb-28 md:pb-10">
+        <Outlet />
+      </main>
+
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-brand-200 grid grid-cols-5 pb-[env(safe-area-inset-bottom)]">
+        {MENU.map((m) => (
+          <NavLink
+            key={m.to}
+            to={m.to}
+            end={m.end}
+            className={({ isActive }) =>
+              cn('flex flex-col items-center gap-0.5 py-2 text-[11px]', isActive ? 'text-brand-600 font-semibold' : 'text-slate-wet')
+            }
+          >
+            <m.icon className="w-5 h-5" />
+            {m.label}
+          </NavLink>
+        ))}
+      </nav>
+    </div>
+  );
+}
+
+export function AdminTitle({ children, sub, aksi }) {
+  return (
+    <div className="flex items-start justify-between gap-3 mb-5">
+      <div>
+        <h1 className="font-display font-extrabold text-2xl text-brand-900">{children}</h1>
+        {sub && <p className="text-sm text-slate-wet mt-0.5">{sub}</p>}
       </div>
+      {aksi}
     </div>
   );
 }

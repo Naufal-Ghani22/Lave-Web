@@ -3,7 +3,7 @@ import { cva } from 'class-variance-authority';
 import { cn } from '../../lib/utils';
 
 export const buttonVariants = cva(
-  'inline-flex items-center justify-center font-semibold rounded-md transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none focus:outline-hidden focus:ring-2 focus:ring-brand-600 focus:ring-offset-2',
+  'inline-flex items-center justify-center font-semibold rounded-md transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:pointer-events-none focus:outline-none focus:ring-2 focus:ring-brand-600 focus:ring-offset-2',
   {
     variants: {
       variant: {
@@ -12,7 +12,7 @@ export const buttonVariants = cva(
         outline: 'border border-brand-600 text-brand-600 hover:bg-brand-600 hover:text-white',
         dark: 'bg-brand-900 hover:bg-brand-600 text-snow-foam shadow-sm',
         gold: 'bg-accent-gold hover:bg-yellow-400 text-brand-900 shadow-sm',
-        glass: 'bg-white/10 hover:bg-white/20 text-white border border-white/25 backdrop-blur-xs shadow-xs',
+        glass: 'bg-white/10 hover:bg-white/20 text-white border border-white/25 backdrop-blur-sm shadow-sm',
         danger: 'bg-danger hover:bg-red-700 text-white shadow-sm',
         ghost: 'text-brand-900 hover:bg-brand-100/50'
       },

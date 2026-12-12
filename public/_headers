@@ -1,0 +1,18 @@
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://jzrclaqunwklgztgtgxg.supabase.co; connect-src 'self' https://jzrclaqunwklgztgtgxg.supabase.co wss://jzrclaqunwklgztgtgxg.supabase.co; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(self), camera=(), microphone=()
+
+# File JS/CSS hasil build punya hash di namanya: aman disimpan browser selamanya
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Foto & ikon: simpan 1 hari, boleh dipakai sambil diperbarui di belakang
+/brand/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/hasil/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+/services/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
